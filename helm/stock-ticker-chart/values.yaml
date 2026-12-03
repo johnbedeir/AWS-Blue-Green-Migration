@@ -1,0 +1,52 @@
+replicaCount: 2
+
+image:
+  # Set both fields to the SHA-tagged image published by the lab workflow.
+  repository: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Leave empty for the health-check demo. An optional Secret can supply APIKEY.
+existingSecret: ""
+
+config:
+  symbol: MSFT
+  nDays: 7
+  port: 8080
+  function: TIME_SERIES_DAILY
+  cacheTTL: 12h
+
+service:
+  port: 80
+
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+
+probes:
+  readiness:
+    path: /ready
+    initialDelaySeconds: 2
+    periodSeconds: 5
+  liveness:
+    path: /health
+    initialDelaySeconds: 5
+    periodSeconds: 10
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 32Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+podDisruptionBudget:
+  minAvailable: 1
+
+topologySpread:
+  maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway

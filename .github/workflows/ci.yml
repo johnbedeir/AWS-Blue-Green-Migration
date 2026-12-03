@@ -1,0 +1,84 @@
+name: Stock Ticker CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - app/**
+      - helm/**
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stock-ticker-${{ github.ref }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: app/go.mod
+          cache: false
+      - name: Test and vet Go
+        working-directory: app
+        run: |
+          go test -race ./...
+          go vet ./...
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v4.2.4
+      - name: Lint and render chart
+        run: |
+          chart=helm/stock-ticker-chart
+          values=(--set-string image.repository=example.invalid/stock-ticker --set-string image.tag=ci)
+          helm lint "$chart" "${values[@]}"
+          helm template stock-ticker "$chart" "${values[@]}" --kube-version 1.35.0 >/dev/null
+          helm template stock-ticker "$chart" "${values[@]}" --kube-version 1.36.0 >/dev/null
+
+  image:
+    needs: verify
+    runs-on: ubuntu-24.04
+    outputs:
+      repository: ${{ steps.publish.outputs.repository }}
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build image
+        run: docker build --platform linux/amd64 --tag "stock-ticker:${GITHUB_SHA}" .
+      - name: Publish image to ECR
+        id: publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: us-east-1
+          ECR_REPOSITORY_URL: ${{ vars.ECR_REPOSITORY_URL }}
+        run: |
+          : "${ECR_REPOSITORY_URL:?Set the ECR_REPOSITORY_URL repository variable}"
+          registry="${ECR_REPOSITORY_URL%%/*}"
+          tag="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="${ECR_REPOSITORY_URL}:${tag}"
+          aws ecr get-login-password --region "$AWS_REGION" |
+            docker login --username AWS --password-stdin "$registry"
+          docker tag "stock-ticker:${GITHUB_SHA}" "$image"
+          docker push "$image"
+          printf 'repository=%s\ntag=%s\n' "$ECR_REPOSITORY_URL" "$tag" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: image
+    uses: ./.github/workflows/cd.yml
+    with:
+      image_repository: ${{ needs.image.outputs.repository }}
+      image_tag: ${{ needs.image.outputs.tag }}
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

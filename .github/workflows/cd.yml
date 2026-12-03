@@ -1,0 +1,54 @@
+name: Stock Ticker CD
+
+on:
+  workflow_call:
+    inputs:
+      image_repository:
+        required: true
+        type: string
+      image_tag:
+        required: true
+        type: string
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v4.2.4
+      - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
+        with:
+          version: v1.36.0
+      - name: Deploy Stock Ticker with Helm
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: us-east-1
+          KUBECONFIG: ${{ runner.temp }}/stock-ticker-${{ github.run_id }}-${{ github.run_attempt }}.kubeconfig
+          IMAGE_REPO: ${{ inputs.image_repository }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          trap 'rm -f -- "$KUBECONFIG"' EXIT
+          aws eks update-kubeconfig --region "$AWS_REGION" --name eks-blue-green-lab
+
+          helm upgrade --install stock-ticker helm/stock-ticker-chart \
+            --namespace stock-ticker \
+            --set-string image.repository="$IMAGE_REPO" \
+            --set-string image.tag="$IMAGE_TAG" \
+            --wait --timeout 5m
+          kubectl -n stock-ticker get pods -l app.kubernetes.io/instance=stock-ticker -o wide
